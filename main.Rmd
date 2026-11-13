@@ -1,0 +1,51 @@
+---
+title: 'Investigating Phrasal Trajectories in Non-Melodic Voices of Polyphonic Music'
+# output: html_notebook
+---
+
+# Setup
+
+## Loading HumdrumR
+
+```{r}
+library(humdrumR)
+```
+
+## Importing Data
+
+```{r}
+chorales <- readHumdrum('data/371chorales/*.krn', recursive = T)
+jrp <- readHumdrum('data/jrp-scores/*.krn', recursive = T)
+```
+
+# Data Wrangling
+
+## Viewing the Data
+
+We will display one file from each corpus to get an idea of what it looks like
+
+```{r}
+chorales[1]
+```
+
+```{r}
+jrp[1]
+```
+
+## Segmenting Into Phrases
+
+### 371chorales
+
+```{r}
+chorales |> context(open = '.', close = ';', overlap = 'none') # thinking about how to use context
+chorales |> filter(Instrument != 'I"Soprano') |> mutate(cumsum(Token %~% ';') -> PhraseID) # Numbers non-melodic phrases
+```
+
+### jrp-scores
+
+```{r}
+# todo
+jrp |> mutate()
+```
+
+# Data Analysis
