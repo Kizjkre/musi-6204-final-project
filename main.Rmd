@@ -16,6 +16,7 @@ library(humdrumR)
 ```{r}
 chorales <- readHumdrum('data/371chorales/*.krn', recursive = T)
 jrp <- readHumdrum('data/jrp-scores/*.krn', recursive = T)
+fifteen <- readHumdrum('data/1520s-project-scores/*.krn', recursive = T)
 ```
 
 # Data Wrangling
@@ -32,6 +33,10 @@ chorales[1]
 jrp[1]
 ```
 
+```{r}
+fifteen[1]
+```
+
 ## Segmenting Into Phrases
 
 ### 371chorales
@@ -45,7 +50,44 @@ chorales |> filter(Instrument != 'I"Soprano') |> mutate(cumsum(Token %~% ';') ->
 
 ```{r}
 # todo
-jrp |> mutate()
+jrp |> select(Key)
 ```
 
 # Data Analysis
+
+## Sanity Check
+
+We first derive the melodic arch to verify the method.
+
+```{r}
+
+chorales |>
+  filter(Instrument == 'I"Soprano') |>
+  mutate(
+    cumsum(Token %~% ';') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        line = T
+      )
+    )
+}
+
+lapply(5:16, cplot)
+```
