@@ -45,6 +45,11 @@ fifteen[1]
 chorales |> context(open = '.', close = ';', overlap = 'none') # thinking about how to use context
 chorales |> filter(Instrument != 'I"Soprano') |> mutate(cumsum(Token %~% ';') -> PhraseID) # Numbers non-melodic phrases
 ```
+### fifteen
+```{r}
+
+```
+
 
 ### jrp-scores
 
@@ -91,3 +96,40 @@ cplot <- function(phraselen) {
 
 lapply(5:16, cplot)
 ```
+### jrp
+
+```{r}
+
+jrp |>
+  filter(Instrument == "I'S") |>
+  mutate(
+    cumsum(Token %~% 'r') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        line = T
+      )
+    )
+}
+
+
+lapply(5:8, cplot)
+
+```
+
