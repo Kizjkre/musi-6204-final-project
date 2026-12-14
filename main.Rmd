@@ -9,54 +9,140 @@ title: 'Investigating Phrasal Trajectories in Non-Melodic Voices of Polyphonic M
 
 ```{r}
 library(humdrumR)
+library(dplyr)
 ```
 
 ## Importing Data
 
 ```{r}
-chorales <- readHumdrum('data/371chorales/*.krn', recursive = T)
 jrp <- readHumdrum('data/jrp-scores/*.krn', recursive = T)
-fifteen <- readHumdrum('data/1520s-project-scores/*.krn', recursive = T)
 ```
 
 # Data Wrangling
 
-## Viewing the Data
-
-We will display one file from each corpus to get an idea of what it looks like
-
-```{r}
-chorales[1]
-```
-
-```{r}
-jrp[1]
-```
-
-```{r}
-fifteen[1]
-```
-
 ## Segmenting Into Phrases
-
-### 371chorales
-
-```{r}
-chorales |> context(open = '.', close = ';', overlap = 'none') # thinking about how to use context
-chorales |> filter(Instrument != 'I"Soprano') |> mutate(cumsum(Token %~% ';') -> PhraseID) # Numbers non-melodic phrases
-```
-
-### fifteen
-
-```{r}
-
-```
 
 ### jrp-scores
 
 ```{r}
-# todo
-jrp |> select(Key)
+minijrp <- jrp[200:400]
+
+minijrp |>
+  filter(Spine == 4) |>
+  select(Token) |>
+  # filter(Token %!~% 'r') |>
+  mutate(
+    semits(Token, simple = T) -> Semits,
+    deg(Token, simple = T) -> Deg,
+    timeline(Token) -> Timeline
+  ) |>
+  mutate(delta(Timeline) -> Ioi) |>
+  mutate(IoiRatio = round(Ioi / lag(Ioi), 2)) -> minijrp
+
+minijrp |>
+  filter(!is.na(Piece), !is.na(IoiRatio), !is.na(Deg)) |>
+  with(paste(Piece, IoiRatio, Deg, sep = '_')) -> minijrp_rawreptable
+
+spat <- function(x, min_len = 2, max_len = 10) {
+  n <- length(x)
+  occurrences <- list()
+
+  # 1. Extract sub-sequences
+  for (i in min_len:min(max_len, n)) {
+    patterns <- vapply(
+      seq_len(n - i + 1),
+      function(j) paste(x[j:(j + i - 1)], collapse = '_'),
+      character(1)
+    )
+
+    groups <- split(seq_along(patterns), patterns)
+
+    for (pattern in names(groups)) {
+      pos <- groups[[pattern]]
+      if (length(pos) > 1) {
+        occurrences[[pattern]] <- pos
+      }
+    }
+  }
+
+  if (length(occurrences) == 0) {
+    return(list(patterns = data.frame(), S_PAT = numeric(n)))
+  }
+
+  # 2. Compute pattern table metrics
+  pattern_df <- data.frame(
+    Pattern = names(occurrences),
+    F1 = lengths(occurrences),
+    L = lengths(strsplit(names(occurrences), '_')),
+    stringsAsFactors = FALSE
+  )
+  
+  # Calculate U using your formula
+  pattern_df$U <- vapply(seq_along(occurrences), function(k) {
+    pos <- occurrences[[k]]
+    L1 <- pattern_df$L[k]
+    L1 + sum(pmin(L1, diff(pos)))
+  }, numeric(1))
+
+  # Compute DOL and Selection Score with F1^2
+  pattern_df <- pattern_df |>
+    mutate(
+      T1 = F1 * L,
+      DOL = (T1 - U) / U,
+      Score = (L * (F1 ^ 2)) / (10 ^ (3 * DOL)) 
+    )
+
+  # 3. Accumulate Selection Scores at Pattern Start Indices (Revised PAT Rule)
+  S_PAT <- numeric(n)
+  for (k in seq_along(occurrences)) {
+    starts <- occurrences[[k]]
+    sc <- pattern_df$Score[k]
+    for (st in starts) {
+      if (st <= n) {
+        S_PAT[st] <- S_PAT[st] + sc
+      }
+    }
+  }
+
+  # Normalize the boundary profile array
+  if (max(S_PAT) > 0) {
+    S_PAT <- S_PAT / max(S_PAT)
+  }
+
+  list(
+    patterns = pattern_df,
+    S_PAT = S_PAT
+  )
+}
+
+result <- minijrp_rawreptable |> spat()
+```
+
+```{r}
+detect_spat_boundaries <- function(s_pat, threshold = 0.005) {
+  
+  # Find local peak indices
+  peak_indices <- which(
+    s_pat > lag(s_pat, default = 0) & 
+    s_pat >= lead(s_pat, default = 0) &
+    s_pat >= threshold
+  )
+  
+  data.frame(
+    NoteIndex = peak_indices,
+    S_PAT_Score = round(s_pat[peak_indices], 5)
+  )
+}
+
+boundaries <- detect_spat_boundaries(result$S_PAT, threshold = 0.005)
+
+minijrp |>
+  mutate(
+    findInterval(
+      seq_along(Token),
+      boundaries$NoteIndex + 1
+    ) -> Phrase
+  ) -> minijrp
 ```
 
 # Data Analysis
@@ -65,56 +151,18 @@ jrp |> select(Key)
 
 We first derive the melodic arch to verify the method.
 
-```{r}
-
-chorales |>
-  filter(Instrument == 'I"Soprano') |>
-  mutate(
-    cumsum(Token %~% ';') -> PhraseID,
-    semits(Token) -> Semits
-  ) |>
-  group_by(PhraseID) |>
-  mutate(seq_along(Token) -> Idx) |>
-  mutate(Idx[length(Idx)] -> Lengths) |>
-  ungroup() |>
-  group_by(Lengths, Idx) |>
-  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
-
-cplot <- function(phraselen) {
-  ctable |> 
-    filter(Lengths == phraselen, !is.nan(Mean)) |>
-    with(
-      draw(
-        Idx,
-        Mean,
-        xlabel = 'Note Number in Phrase',
-        ylabel = 'Pitch Height in Semitones',
-        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
-        line = T
-      )
-    )
-}
-
-lapply(5:16, cplot)
-```
 
 ### jrp
 
 ```{r}
-minijrp <- jrp[1:200]
-
 minijrp |>
-  filter(Instrument == "I'S") |>
-  mutate(
-    cumsum(Token %~% 'r') -> PhraseID,
-    semits(Token) -> Semits
-  ) |>
-  group_by(PhraseID) |>
+  group_by(Phrase) |>
   mutate(seq_along(Token) -> Idx) |>
   mutate(Idx[length(Idx)] -> Lengths) |>
   ungroup() |>
   group_by(Lengths, Idx) |>
-  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+  summarize(mean(Semits, na.rm = T) -> Mean) |>
+  filter(!is.na(Mean)) -> ctable
 
 cplot <- function(phraselen) {
   ctable |> 
@@ -132,43 +180,8 @@ cplot <- function(phraselen) {
 }
 
 
-lapply(5:8, cplot)
+ctable
+
+lapply(c(4, 5, 6, 7, 8, 9), cplot)
 
 ```
-
-```{r}
-minififteen <- fifteen[1:200]
-
-minififteen |>
-  filter(Instrument == "I'S") |>
-  mutate(
-    cumsum(Token %~% 'r') -> PhraseID,
-    semits(Token) -> Semits
-  ) |>
-  group_by(PhraseID) |>
-  mutate(seq_along(Token) -> Idx) |>
-  mutate(Idx[length(Idx)] -> Lengths) |>
-  ungroup() |>
-  group_by(Lengths, Idx) |>
-  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
-
-cplot <- function(phraselen) {
-  ctable |> 
-    filter(Lengths == phraselen, !is.nan(Mean)) |>
-    with(
-      draw(
-        Idx,
-        Mean,
-        xlabel = 'Note Number in Phrase',
-        ylabel = 'Pitch Height in Semitones',
-        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `jrp` dataset'),
-        line = T
-      )
-    )
-}
-
-
-lapply(5:8, cplot)
-```
-
-asdf
