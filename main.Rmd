@@ -393,12 +393,12 @@ chorale_rawreptable <- chorales_prepro |>
 
 chorale_spat <- chorale_rawreptable |> spat()
 chorale_spat_boundaries <- chorale_spat$S_PAT |> detect_spat_boundaries()
-chorale_spat_boundaries_obj <- chorales |>
-  mutate(
+chorale_spat_boundaries_obj <- chorales_prepro |> mutate(
     findInterval(
       seq_along(Token),
-      chorale_spat_boundaries$NoteIndex + 1
-    ) -> Phrase)
+      chorale_spat_boundaries$NoteIndex + 1)
+      #chorale_spat_boundaries$NoteIndex) 
+    -> Phrase)
 
 
 ```
@@ -407,7 +407,7 @@ Graphing Ground Truth Phrase Endings
 Comparing with original phrase shapes in chorales
 ```{r}
 chorales |>
-  filter(Instrument == 'I"Alto') |>
+  filter(Instrument == 'I"Soprano') |>
   mutate(
     cumsum(Token %~% ';') -> PhraseID,
     semits(Token) -> Semits
@@ -436,12 +436,24 @@ cplot <- function(ctable, phraselen) {
 
 lapply(5:16, cplot, ctable=chorales_table)
 
+out_dir<-"chorales_HURON"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- intersect(5:16, unique(chorales_table$Lengths))
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_table, n)()
+  dev.off()
+}
+
+
 ```
 
 Graphing LBDM Found Phrase Endings
 ```{r}
 chorales_boundaries |>
-  filter(Instrument == 'I"Alto') |>
+  filter(Instrument == 'I"Soprano') |>
   mutate(semits(Token) -> Semits) |>
   group_by(Piece, Spine, PhraseID) |>
   mutate(seq_along(Token) -> Idx,
@@ -451,11 +463,25 @@ chorales_boundaries |>
   summarize(mean(Semits, na.rm = T) -> Mean) -> chorales_lbdm_table
 
 lapply(5:16, cplot, ctable=chorales_lbdm_table)
+
+out_dir<-"chorales_LBDM"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- intersect(5:16, unique(chorales_lbdm_table$Lengths))
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_lbdm_table, n)()
+  dev.off()
+}
+
+list.files(out_dir)
+
 ```
 
 Graphing PAT results
 ```{r}
-chorale_spat_boundaries_obj
+chorale_spat_boundaries_obj |>
   group_by(Phrase) |>
   mutate(seq_along(Token) -> Idx) |>
   mutate(Idx[length(Idx)] -> Lengths) |>
@@ -464,6 +490,53 @@ chorale_spat_boundaries_obj
   summarize(mean(Semits, na.rm = T) -> Mean) |>
   filter(!is.na(Mean)) -> chorales_spat_table
 
-lapply(5:16, cplot, ctable=chorales_lbdm_table)
+lapply(5:16, cplot, ctable=chorales_spat_table)
+
+out_dir<-"chorales_PAT"
+lens <- intersect(5:16, unique(chorales_spat_table$Lengths))
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_spat_table, n)()
+  dev.off()
+}
+
+list.files(out_dir)
+```
+
+RUNNING ON JRP
+#LBDM
+```{r}
+
+
+```
+
+#PAT
+```{r}
+jrp_prepro <- jrp |>
+  filter(Spine == 4) |>
+  select(Token) |>
+  # filter(Token %!~% 'r') |>
+  mutate(
+    semits(Token, simple = T) -> Semits,
+    deg(Token, simple = T) -> Deg,
+    timeline(Token) -> Timeline
+  ) |>
+  mutate(delta(Timeline) -> Ioi) |>
+  mutate(IoiRatio = round(Ioi / lag(Ioi), 2))
+
+jrp_rawreptable <- jrp_prepro |>
+  filter(!is.na(Piece), !is.na(IoiRatio), !is.na(Deg)) |>
+  with(paste(Piece, IoiRatio, Deg, sep = '_'))
+
+jrp_spat <- jrp_rawreptable |> spat()
+jrp_spat_boundaries <- jrp_spat$S_PAT |> detect_spat_boundaries()
+jrp_spat_boundaries_obj <- jrp_prepro |> mutate(
+    findInterval(
+      seq_along(Token),
+      jrp_spat_boundaries$NoteIndex + 1)
+      #chorale_spat_boundaries$NoteIndex) 
+    -> Phrase)
 
 ```
