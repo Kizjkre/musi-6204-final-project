@@ -376,7 +376,7 @@ print(chorales_eval)
 
 #applying PAT to chorales
 chorales_prepro <- chorales |>
-  filter(Spine == 4) |>
+  filter(Spine == 3) |>
   select(Token) |>
   # filter(Token %!~% 'r') |>
   mutate(
@@ -407,7 +407,7 @@ Graphing Ground Truth Phrase Endings
 Comparing with original phrase shapes in chorales
 ```{r}
 chorales |>
-  filter(Instrument == 'I"Soprano') |>
+  filter(Instrument == 'I"Bass') |>
   mutate(
     cumsum(Token %~% ';') -> PhraseID,
     semits(Token) -> Semits
@@ -436,9 +436,9 @@ cplot <- function(ctable, phraselen) {
 
 lapply(5:16, cplot, ctable=chorales_table)
 
-out_dir<-"chorales_HURON"
+out_dir<-"chorales_HURON/Bass"
 dir.create(out_dir, showWarnings = FALSE)
-lens <- intersect(5:16, unique(chorales_table$Lengths))
+lens <- c(5:16)
 
 for (n in lens) {
   png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
@@ -453,7 +453,7 @@ for (n in lens) {
 Graphing LBDM Found Phrase Endings
 ```{r}
 chorales_boundaries |>
-  filter(Instrument == 'I"Soprano') |>
+  filter(Instrument == 'I"Bass') |>
   mutate(semits(Token) -> Semits) |>
   group_by(Piece, Spine, PhraseID) |>
   mutate(seq_along(Token) -> Idx,
@@ -464,9 +464,9 @@ chorales_boundaries |>
 
 lapply(5:16, cplot, ctable=chorales_lbdm_table)
 
-out_dir<-"chorales_LBDM"
+out_dir<-"chorales_LBDM/Bass"
 dir.create(out_dir, showWarnings = FALSE)
-lens <- intersect(5:16, unique(chorales_lbdm_table$Lengths))
+lens <- c(5:16)
 
 for (n in lens) {
   png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
@@ -474,8 +474,6 @@ for (n in lens) {
   cplot(chorales_lbdm_table, n)()
   dev.off()
 }
-
-list.files(out_dir)
 
 ```
 
@@ -492,8 +490,9 @@ chorale_spat_boundaries_obj |>
 
 lapply(5:16, cplot, ctable=chorales_spat_table)
 
-out_dir<-"chorales_PAT"
-lens <- intersect(5:16, unique(chorales_spat_table$Lengths))
+out_dir<-"chorales_PAT/Alto"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- c(5:16)
 
 for (n in lens) {
   png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
