@@ -68,7 +68,7 @@ We first derive the melodic arch to verify the method.
 ```{r}
 
 chorales |>
-  filter(Instrument == 'I"Soprano') |>
+  filter(Instrument == 'I"Alto') |>
   mutate(
     cumsum(Token %~% ';') -> PhraseID,
     semits(Token) -> Semits
@@ -103,6 +103,8 @@ lapply(5:16, cplot)
 ```{r}
 minijrp <- jrp[1:200]
 
+#minijrp <- jrp
+
 minijrp |>
   filter(Instrument == "I'S") |>
   mutate(
@@ -132,14 +134,14 @@ cplot <- function(phraselen) {
 }
 
 
-lapply(5:8, cplot)
+lapply(5:10, cplot)
 
 ```
 
 ```{r}
 minififteen <- fifteen[1:200]
 
-minififteen |>
+fifteen |>
   filter(Instrument == "I'S") |>
   mutate(
     cumsum(Token %~% 'r') -> PhraseID,
@@ -168,7 +170,229 @@ cplot <- function(phraselen) {
 }
 
 
-lapply(5:8, cplot)
+lapply(5:12, cplot)
 ```
 
-asdf
+#Local Boundary Detection Model (LBDM)
+
+Pseudocode:
+A melodic sequence is converted into a number of independent parametric interval profiles Pk for the parameters: 
+- pitch (pitch intervals) Pitch intervals can be measured in semitones
+- ioi (interonset intervals) quantised numerical duration values
+- rest (rests - calculated as the interval between current onset with previous offset) quantised numerical duration valu
+
+Upper thresholds for the maximum allowed intervals should be set, such as the whole-note duration for IOIs and rests and the octave for pitch intervals; intervals that exceed the threshold are truncated to the maximum value.
+
+```{r}
+#CHORALES
+
+#3 mins (ignoring sumTies bc missing closing brackets)
+chorales_grouped <- chorales |> ungroup() |> group_by(Piece, Spine) |>
+  filter(!grepl("^[=*!.]", Token)) |> #filter out symbols
+  mutate(Dur = as.numeric(duration(Token)),
+         IsRest = grepl("r", Token),
+         NoteID = cumsum(!IsRest),
+         IOI = ioi(Token),
+         RestGap = ave(ifelse(IsRest, Dur, 0), NoteID, FUN = sum))  # total rest after each note
+
+#3-4 minutes
+chorales_grouped <- chorales_grouped |>
+  filter(!IsRest) |>
+  mutate(Semits = semits(Token),
+         IntervalNext = abs(Semits[lead = 1] - Semits))
+
+# Pitch (45s)
+chorales_grouped <- chorales_grouped |>
+  mutate(AbsIntervalDiff = abs(IntervalNext - IntervalNext[lag = 1]),
+         IntervalSum = IntervalNext + IntervalNext[lag = 1],
+         P_pitch = ifelse(IntervalSum == 0, 0, AbsIntervalDiff / IntervalSum),
+         S_pitch = IntervalNext * (P_pitch + P_pitch[lead = 1]))
+
+# IOI (2mins)
+chorales_grouped <- chorales_grouped |>
+  filter(!is.na(IOI)) |>
+  mutate(IOInum = as.numeric(duration(IOI))) |>
+  mutate(AbsIOIDiff = abs(IOInum - IOInum[lag = 1]),
+         IOISum = IOInum + IOInum[lag = 1],
+         P_ioi = ifelse(IOISum == 0, 0, AbsIOIDiff / IOISum),
+         S_ioi = IOInum * (P_ioi + P_ioi[lead = 1]))
+
+# Rest (45s)
+chorales_grouped <- chorales_grouped |>
+  mutate(AbsRestDiff = abs(RestGap - RestGap[lag = 1]),
+         RestSum = RestGap + RestGap[lag = 1],
+         P_rest = ifelse(RestSum == 0, 0, AbsRestDiff / RestSum),
+         S_rest = RestGap * (P_rest + P_rest[lead=1]))
+
+#normalize
+norm01 <- function(x) {
+  x[is.na(x)] <- 0 
+  m <- max(x)
+  if (m == 0) x else x / m # guard against an all-zero profile
+}
+
+chorales_grouped <- chorales_grouped |>
+  mutate(S_pitch_n = norm01(S_pitch),
+         S_ioi_n   = norm01(S_ioi),
+         S_rest_n  = norm01(S_rest))
+
+
+```
+Parameter weighting:
+```{r}
+w_pitch = 0.5
+w_ioi = 0.5
+w_rest = 0.1
+
+chorales_grouped <- chorales_grouped |> 
+  mutate(S_k = w_pitch*S_pitch_n + w_ioi*S_ioi_n + w_rest * S_rest_n)
+
+#threshold for Sn (1min)
+#see; The Role of Expectation and Probabilistic Learning in Auditory Boundary Perception: A Model Comparison (Pearce et al., 2010)
+k = 0.75
+chorales_grouped <- chorales_grouped |>
+  mutate(PrevS = ifelse(is.na(S_k[lag = 1]), 0, S_k[lag = 1]),
+         NextS = ifelse(is.na(S_k[lead = 1]), 0, S_k[lead = 1]),
+         Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE),
+         Boundary = S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh,
+         PhraseID = cumsum(c(0, head(Boundary, -1))) + 1)
+
+```
+Comparing with original phrase shapes in chorales
+```{r}
+#Sanity check with original phrase endings
+chorales_grouped <- chorales_grouped |>
+  mutate(Fermata = grepl(";", Token))
+
+chorales_grouped |> ungroup() |> with(table(Boundary, Fermata))
+
+```
+```{r}
+chorales_grouped |>
+  filter(Instrument == 'I"Alto') |>
+  mutate(
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        line = T
+      )
+    )
+}
+
+lapply(5:16, cplot)
+```
+
+```{r}
+#FUNCTION FOR LBDM
+lbdm_profiles <- function(data){
+  
+  #normalize function for value to [0,1]
+  norm01 <- function(x) {
+    x[is.na(x)] <- 0
+    m <- max(x)
+    if (m==0) x else x/m
+  }
+  
+  #(ignoring sumTies bc missing closing brackets)
+  out <- data |> ungroup() |> group_by(Piece, Spine) |>
+        filter(!grepl("^[=*!.]", Token)) |>
+        mutate(Dur = as.numeric(duration(Token)),
+               IsRest = grepl("r", Token),
+               NoteID = cumsum(!IsRest),
+               IOI = ioi(Token),
+               RestGap = ave(ifelse(IsRest, Dur, 0), NoteID, FUN = sum))
+
+  out <- out |>
+    filter(!IsRest) |> 
+    mutate(Semits = semits(Token),
+           IntervalNext = abs(Semits[lead = 1] - Semits))
+
+  #Pitch
+  out <- out |>
+    mutate(AbsIntervalDiff = abs(IntervalNext - IntervalNext[lag = 1]),
+           IntervalSum = IntervalNext + IntervalNext[lag = 1],
+           P_pitch = ifelse(IntervalSum == 0, 0, AbsIntervalDiff/IntervalSum),
+           S_pitch = IntervalNext*(P_pitch+P_pitch[lead=1]))
+
+  #rest
+  out <- out |>
+    mutate(AbsRestDiff = abs(RestGap - RestGap[lag = 1]),
+           RestSum = RestGap + RestGap[lag = 1],
+           P_rest = ifelse(RestSum == 0, 0, AbsRestDiff / RestSum),
+           S_rest = RestGap*(P_rest+P_rest[lead = 1]))
+
+  #IOI
+  out <- out |>
+    filter(!is.na(IOI)) |>
+    mutate(IOInum = as.numeric(duration(IOI))) |>
+    mutate(AbsIOIDiff = abs(IOInum - IOInum[lag = 1]),
+           IOISum = IOInum + IOInum[lag = 1],
+           P_ioi = ifelse(IOISum == 0, 0, AbsIOIDiff/IOISum),
+           S_ioi = IOInum*(P_ioi+P_ioi[lead=1]))
+
+  #normalize
+  result <- out |> 
+    mutate(S_pitch_n = norm01(S_pitch),
+           S_ioi_n = norm01(S_ioi),
+           S_rest_n = norm01(S_rest))
+  
+  return(result)
+}
+
+
+
+#FUNCTION FOR PARAMETER WEIGHTING
+#see: pearce et aal., 2010
+lbdm_boundaries <- function(profiles,
+                          w_pitch=0.5,  w_ioi=0.5, w_rest=0.1,
+                          k=0.75){
+  profiles |> group_by(Piece, Spine) |>
+    mutate(S_k = w_pitch * S_pitch_n + w_ioi * S_ioi_n + w_rest * S_rest_n) |> #weighted sum
+    #finding threshold and boundary given k
+    mutate(PrevS = ifelse(is.na(S_k[lag = 1]), 0, S_k[lag = 1]),
+           NextS = ifelse(is.na(S_k[lead = 1]), 0, S_k[lead = 1]),
+           Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE),
+           Boundary = S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh,
+           PhraseID = cumsum(c(0, head(Boundary, -1))) + 1)
+}
+
+#FUNCTION FOR EVAL (precision recall, only for chorales, the other two doesn't have ground truths)
+lbdm_eval <- function(x) {
+  lbdm_eval <- x |> mutate(Fermata = grepl(";", Token))
+  crosstab <- x |> ungroup() |>
+    with(table(factor(Boundary, c(FALSE, TRUE)), factor(Fermata, c(FALSE, TRUE))))
+  
+  #prep for metrics
+  tp <- crosstab["TRUE", "TRUE"];
+  fp <- crosstab["TRUE", "FALSE"];
+  fn <- crosstab["FALSE", "TRUE"];
+  
+  #calc metrics
+  precision <- tp/(tp+fp)
+  recall <- tp/(tp+fn)
+  data.frame(precision, recall, F1=(2*precision*recall)/(precision+recall))
+}
+```
+
+```{r}
+#applying functions to chorales
+chorales_lbdm <- lbdm_profiles(chorales) #~5-7min
+chorales_boundaries <- lbdm_boundaries(chorales_lbdm)
+
+```
