@@ -10,6 +10,11 @@ title: 'Investigating Phrasal Trajectories in Non-Melodic Voices of Polyphonic M
 ```{r}
 library(humdrumR)
 library(dplyr)
+library(data.table)
+
+
+lag  <- humdrumR::lag
+lead <- humdrumR::lead
 ```
 
 ## Importing Data
@@ -186,52 +191,77 @@ Upper thresholds for the maximum allowed intervals should be set, such as the wh
 
 ```{r}
 #FUNCTION FOR LBDM
-lbdm_profiles <- function(data){
-  
-  #normalize function for value to [0,1]
-  norm01 <- function(x) {
-    x[is.na(x)] <- 0
-    m <- max(x)
-    if (m==0) x else x/m
-  }
-  
-  #(ignoring sumTies bc missing closing brackets)
+
+lbdm_s <- function(x) {
+  x <- as.numeric(x)
+  n <- length(x)
+  if (n == 0) return(numeric(0))
+  prev <- c(NA_real_, x[-n])
+  p <- ifelse(is.na(prev) | is.na(x) | (x + prev) == 0,
+              0, abs(x - prev) / (x + prev))          # r(i-1, i)
+  s <- x * (p + c(p[-1], 0))                          # x_i * (r(i-1,i) + r(i,i+1))
+  s[is.na(s)] <- 0
+  s
+}
+
+lead1 <- function(x) if (length(x) == 0) x else c(x[-1], NA)
+
+
+# (ignoring sumTies because of the missing closing brackets)
+lbdm_profiles <- function(data) {
+
   out <- data |> ungroup() |> group_by(Piece, Spine) |>
-        filter(!grepl("^[=*!.]", Token)) |>
-        mutate(Dur = as.numeric(duration(Token)),
-               IsRest = grepl("r", Token),
-               NoteID = cumsum(!IsRest),
-               IOI = ioi(Token),
-               RestGap = ave(ifelse(IsRest, Dur, 0), NoteID, FUN = sum))
+    filter(!is.na(Token), !grepl("^[=*!.]", Token)) |>
+    mutate(Dur = as.numeric(duration(Token))) |>
+    filter(!is.na(Dur)) |>                              # unparseable tokens, as before
+    mutate(IsRest = grepl("r", Token),
+           NoteID = cumsum(!IsRest),
+           RestGap = ave(ifelse(IsRest, Dur, 0), NoteID, FUN = sum),
+           Timeline = as.numeric(timeline(Token)))      # onset of every token, rests included
 
   out <- out |>
-    filter(!IsRest) |> 
-    mutate(Semits = semits(Token),
-           IntervalNext = abs(Semits[lead = 1] - Semits))
+    filter(!IsRest) |>
+    mutate(Semits = as.numeric(semits(Token)),
+           IntervalNext = abs(lead1(Semits) - Semits),
+           IoiPrev = as.numeric(delta(Timeline)),  # onset(i) - onset(i-1)
+           IOInum = lead1(IoiPrev))               # onset(i+1) - onset(i)
 
-  #Pitch
   out <- out |>
-    mutate(AbsIntervalDiff = abs(IntervalNext - IntervalNext[lag = 1]),
-           IntervalSum = IntervalNext + IntervalNext[lag = 1],
-           P_pitch = ifelse(IntervalSum == 0, 0, AbsIntervalDiff/IntervalSum),
-           S_pitch = IntervalNext*(P_pitch+P_pitch[lead=1]))
+    mutate(S_pitch = lbdm_s(IntervalNext),
+           S_ioi = lbdm_s(IOInum),
+           S_rest = lbdm_s(RestGap))
+  
+  # out <- out |>
+  #   filter(!IsRest) |> 
+  #   mutate(Semits = semits(Token),
+  #          IntervalNext = abs(Semits[lead=1] - Semits),
+  #          Timeline = timeline(Token),
+  #          IOI = delta(Timeline))
+  # 
+  # #Pitch
+  # out <- out |>
+  #   mutate(AbsIntervalDiff = abs(IntervalNext - IntervalNext[lag = 1]),
+  #          IntervalSum = IntervalNext + IntervalNext[lag = 1],
+  #          P_pitch = ifelse(is.na(IntervalSum) | IntervalSum == 0, 0, AbsIntervalDiff/IntervalSum),
+  #          S_pitch = IntervalNext*(P_pitch+P_pitch[lead=1]))
+  # 
+  # #rest
+  # out <- out |>
+  #   mutate(AbsRestDiff = abs(RestGap - RestGap[lag = 1]),
+  #          RestSum = RestGap + RestGap[lag = 1],
+  #          P_rest = ifelse(is.na(RestSum) | RestSum == 0, 0, AbsRestDiff / RestSum),
+  #          S_rest = RestGap*(P_rest+P_rest[lead = 1]))
+  # 
+  # #IOI
+  # out <- out |>
+  #   filter(!is.na(IOI)) |>
+  #   mutate(IOInum = as.numeric(duration(IOI))) |>
+  #   mutate(AbsIOIDiff = abs(IOInum - IOInum[lag = 1]),
+  #          IOISum = IOInum + IOInum[lag = 1],
+  #          P_ioi = ifelse(is.na(IOISum) | is.na(AbsIOIDiff) | IOISum == 0, 0, AbsIOIDiff/IOISum),
+  #          S_ioi = IOInum*(P_ioi+P_ioi[lead=1]))
 
-  #rest
-  out <- out |>
-    mutate(AbsRestDiff = abs(RestGap - RestGap[lag = 1]),
-           RestSum = RestGap + RestGap[lag = 1],
-           P_rest = ifelse(RestSum == 0, 0, AbsRestDiff / RestSum),
-           S_rest = RestGap*(P_rest+P_rest[lead = 1]))
-
-  #IOI
-  out <- out |>
-    filter(!is.na(IOI)) |>
-    mutate(IOInum = as.numeric(duration(IOI))) |>
-    mutate(AbsIOIDiff = abs(IOInum - IOInum[lag = 1]),
-           IOISum = IOInum + IOInum[lag = 1],
-           P_ioi = ifelse(IOISum == 0, 0, AbsIOIDiff/IOISum),
-           S_ioi = IOInum*(P_ioi+P_ioi[lead=1]))
-
+  
   #normalize
   result <- out |> 
     mutate(S_pitch_n = norm01(S_pitch),
@@ -272,6 +302,56 @@ lbdm_eval <- function(x) {
   precision <- tp/(tp+fp)
   recall <- tp/(tp+fn)
   data.frame(precision, recall, F1=(2*precision*recall)/(precision+recall))
+}
+
+#Faster version with table operation instead for LDBM (made with the help of claude sonnet 5.5)
+lbdm_fast <- function(data) {
+  key <- c("Piece", "Spine", "Path")
+  tab <- as.data.table(getHumtab(data))
+  cols <- intersect(c(key, "Record", "Token", "Instrument"), names(tab))
+  tab <- tab[Type == "D" & !is.na(Token) & !grepl("^[=*!.]", Token), ..cols]
+  setorderv(tab, c(key, "Record"))
+
+  u <- unique(tab$Token)
+  tab[, `:=`(Dur = as.numeric(humdrumR::duration(u))[match(Token, u)],
+             Semits = as.numeric(humdrumR::semits(u))[match(Token, u)])]
+  tab <- tab[!is.na(Dur)]
+
+  tab[, IsRest := grepl("r", Token, fixed = TRUE)]
+  tab[, NoteID := cumsum(!IsRest), by = key]
+  tab[, RestGap := sum(Dur[IsRest]), by = c(key, "NoteID")] # all rests after each note
+  tab <- tab[IsRest == FALSE]
+
+  tab[, `:=`(IOInum  = Dur + RestGap,
+             IntervalNext = abs(shift(Semits, 1, type = "lead") - Semits)), by = key]
+
+  # last note of each spine has no following gap
+  tab[, Last := seq_len(.N) == .N, by = key]
+  tab[Last == TRUE, `:=`(IOInum = NA_real_, RestGap = NA_real_)]
+
+  tab[, `:=`(S_pitch = lbdm_s(IntervalNext),
+             S_ioi = lbdm_s(IOInum),
+             S_rest = lbdm_s(RestGap)), by = key]
+  tab[, `:=`(S_pitch_n = norm01(S_pitch),
+             S_ioi_n = norm01(S_ioi),
+             S_rest_n = norm01(S_rest)), by = key]
+  tab[]
+}
+
+
+lbdm_boundaries_dt <- function(dt, w_pitch = 0.5, w_ioi = 0.5, w_rest = 0.1, k = 0.75,
+                               key = intersect(c("Chunk", "Piece", "Spine", "Path"), names(dt))) {
+  d <- copy(dt)
+  setorderv(d, c(key, "Record")) # the shifts assume file order within each spine
+
+  d[, S_k := w_pitch * S_pitch_n + w_ioi * S_ioi_n + w_rest * S_rest_n]
+  d[, `:=`(PrevS = fifelse(is.na(shift(S_k, 1)), 0, shift(S_k, 1)),
+           NextS = fifelse(is.na(shift(S_k, 1, type = "lead")), 0, shift(S_k, 1, type = "lead")),
+           Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE)), by = key]
+  d[, Boundary := S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh]
+  d[is.na(Boundary), Boundary := FALSE]
+  d[, PhraseID := cumsum(shift(Boundary, 1, fill = FALSE)) + 1L, by = key]
+  d[]
 }
 ```
 
@@ -376,7 +456,7 @@ print(chorales_eval)
 
 #applying PAT to chorales
 chorales_prepro <- chorales |>
-  filter(Spine == 3) |>
+  filter(Spine == 1) |>
   select(Token) |>
   # filter(Token %!~% 'r') |>
   mutate(
@@ -419,7 +499,7 @@ chorales |>
   group_by(Lengths, Idx) |>
   summarize(mean(Semits, na.rm = T) -> Mean) -> chorales_table
 
-cplot <- function(ctable, phraselen) {
+cplot <- function(ctable, phraselen, dataset="chorales") {
   ctable |> 
     filter(Lengths == phraselen, !is.nan(Mean)) |>
     with(
@@ -428,7 +508,7 @@ cplot <- function(ctable, phraselen) {
         Mean,
         xlabel = 'Note Number in Phrase',
         ylabel = 'Pitch Height in Semitones',
-        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `',dataset,'` dataset'),
         line = T
       )
     )
@@ -490,7 +570,7 @@ chorale_spat_boundaries_obj |>
 
 lapply(5:16, cplot, ctable=chorales_spat_table)
 
-out_dir<-"chorales_PAT/Alto"
+out_dir<-"chorales_PAT/Bass"
 dir.create(out_dir, showWarnings = FALSE)
 lens <- c(5:16)
 
@@ -501,41 +581,52 @@ for (n in lens) {
   dev.off()
 }
 
-list.files(out_dir)
+
 ```
 
 RUNNING ON JRP
+
 #LBDM
 ```{r}
+#jrp_lbdm <- lbdm_profiles(jrp) #CRASHES if ran directly
+#jrp_boundaries <- lbdm_boundaries(jrp_lbdm)
 
+jrp_profiles <- lbdm_fast(jrp)
+jrp_boundaries <- lbdm_boundaries_dt(jrp_profiles)
 
 ```
 
-#PAT
 ```{r}
-jrp_prepro <- jrp |>
-  filter(Spine == 4) |>
-  select(Token) |>
-  # filter(Token %!~% 'r') |>
-  mutate(
-    semits(Token, simple = T) -> Semits,
-    deg(Token, simple = T) -> Deg,
-    timeline(Token) -> Timeline
-  ) |>
-  mutate(delta(Timeline) -> Ioi) |>
-  mutate(IoiRatio = round(Ioi / lag(Ioi), 2))
 
-jrp_rawreptable <- jrp_prepro |>
-  filter(!is.na(Piece), !is.na(IoiRatio), !is.na(Deg)) |>
-  with(paste(Piece, IoiRatio, Deg, sep = '_'))
+bass_names = c("I'B", "I'B1", "I'B2", "I'B3", "I'Bassus", "I'B4", "I'B5", "I'B6")
+tenor_names = c("I'T", "I'T2", "I'T1", "I'T2]", "I'T2", "I'T3", "I'T4", "I\"Tenor", "I'T5", "I'T6")
+alto_names = c("I'A", "I'A1", "I'A2", "I'A3", "I'A4")
+soprano_names = c("I'S", "I'Sx", "I'S1", "I'S2", "I'S3", "I'S4", "I'S5", "I'S6", "I'Sp")
 
-jrp_spat <- jrp_rawreptable |> spat()
-jrp_spat_boundaries <- jrp_spat$S_PAT |> detect_spat_boundaries()
-jrp_spat_boundaries_obj <- jrp_prepro |> mutate(
-    findInterval(
-      seq_along(Token),
-      jrp_spat_boundaries$NoteIndex + 1)
-      #chorale_spat_boundaries$NoteIndex) 
-    -> Phrase)
+dt <- copy(jrp_boundaries)
+key <- intersect(c("Piece", "Spine", "Path"), names(dt))
+
+setorderv(dt, c(key, "Record")) #row reordering
+dt[, Idx := seq_len(.N), by = c(key, "PhraseID")]
+dt[, Lengths := .N, by = c(key, "PhraseID")]
+
+d <- dt[Instrument %in% soprano_names]
+
+tab <- as.data.frame(
+  d[, .(Mean = mean(Semits, na.rm = TRUE)), by = .(Lengths, Idx)][!is.nan(Mean)]
+)
+
+lens <- c(5:16)
+
+folder <- file.path("jrp_LBDM/Soprano")
+dir.create(folder, showWarnings = FALSE)
+
+for (n in lens) {
+  png(file.path(folder, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(tab, n, dataset = 'jrp')()
+  dev.off()
+}
 
 ```
+
