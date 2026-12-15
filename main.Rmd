@@ -350,6 +350,23 @@ pat_boundaries_dt <- function(dt, k = 0.75, min_strength = 0,
   d[]
 }
 
+ensemble_boundaries_dt <- function(dt, k = 0.75,
+                                   key = intersect(c("Chunk", "Piece", "Spine", "Path"), names(dt))) {
+  d <- copy(dt)
+  setorderv(d, c(key, "Record"))
+
+  d[, S_ens := fcoalesce(S_k, 0) + fcoalesce(S_pat_k, 0)]
+
+  d[, `:=`(PrevE = fcoalesce(shift(S_ens, 1), 0),
+           NextE = fcoalesce(shift(S_ens, 1, type = "lead"), 0),
+           ThreshE = mean(S_ens, na.rm = TRUE) + k * sd(S_ens, na.rm = TRUE)), by = key]
+
+  d[, Boundary_ens := S_ens > PrevE & S_ens >= NextE & S_ens >= ThreshE]
+  d[is.na(Boundary_ens), Boundary_ens := FALSE]
+  d[, PhraseID_ens := cumsum(shift(Boundary_ens, 1, fill = FALSE)) + 1L, by = key]
+  d[]
+}
+
 ```
 
 #FUNCTIONS FOR PAT
@@ -517,6 +534,52 @@ pplot <- function(data, name) {
   lapply(sort(unique(table$Lengths)), dplot)
 }
 
+
+pplot_df <- function(data, name, phrase_col = "PhraseID", spine = NULL, instrument = NULL,
+                     lens = NULL, drop_edges = FALSE, out_dir = NULL,
+                     key = intersect(c("Chunk", "Piece", "Spine", "Path"), names(data))) {
+
+  cols <- c(key, "Record", phrase_col, "Semits", if (!is.null(instrument)) "Instrument")
+  d <- as.data.table(data)[, ..cols]
+  setnames(d, phrase_col, "Ph")
+  if (!is.null(spine)) d <- d[Spine %in% spine]
+  if (!is.null(instrument)) d <- d[Instrument %in% instrument]
+
+  setorderv(d, c(key, "Record"))
+  d[, `:=`(Idx = seq_len(.N), Lengths = .N), by = c(key, "Ph")]
+  if (drop_edges) d <- d[, Edge := (Ph == 1L | Ph == max(Ph)), by = key][Edge == FALSE]
+
+  tab <- d[, .(Mean = mean(Semits, na.rm = TRUE)), keyby = .(Lengths, Idx)][!is.nan(Mean)]
+
+  lens <- if (is.null(lens)) sort(unique(tab$Lengths)) else intersect(lens, unique(tab$Lengths))
+  if (length(lens) == 0) { message("No phrase lengths to plot"); return(invisible(tab)) }
+
+  dplot <- function(len) {
+    s <- tab[Lengths == len]
+    draw(
+      s$Idx,
+      s$Mean,
+      xlabel = 'Note Number in Phrase',
+      ylabel = 'Pitch Height in Semitones',
+      title  = paste('Melodic Arch for Phrases of Length', len, 'for the `', name, '` dataset'),
+      line   = T
+    )
+  }
+
+  if (!is.null(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  for (len in lens) {
+    if (!is.null(out_dir)) {
+      png(file.path(out_dir, sprintf("arch_len%02d.png", len)),
+          width = 1600, height = 1000, res = 200)
+    }
+    dplot(len)()  # draw() returns an object that has to be called
+    if (!is.null(out_dir)) dev.off()
+  }
+
+  invisible(tab)
+}
+
 ```
 
 #Archiness metric
@@ -552,6 +615,41 @@ archiness <- function(data) {
   )
 }
 
+
+archiness_df <- function(data, phrase_col = "PhraseID", spine = NULL, instrument = NULL,
+                      drop_edges = FALSE,
+                      key = intersect(c("Chunk", "Piece", "Spine", "Path"), names(data))) {
+
+  cols <- c(key, "Record", phrase_col, "Semits", if (!is.null(instrument)) "Instrument")
+  d <- as.data.table(data)[, ..cols]
+  setnames(d, phrase_col, "Ph")
+  
+  if (!is.null(spine)) d <- d[Spine %in% spine]
+  if (!is.null(instrument)) d <- d[Instrument %in% instrument]
+
+  setorderv(d, c(key, "Record"))
+  d[, `:=`(Idx = seq_len(.N), Lengths = .N), by = c(key, "Ph")]
+  if (drop_edges) d <- d[, Edge := (Ph == 1L | Ph == max(Ph)), by = key][Edge == FALSE]
+
+  tab <- d[, .(Mean = mean(Semits, na.rm = TRUE)), keyby = .(Lengths, Idx)][!is.nan(Mean)]
+
+  a <- function(len) {
+    s <- tab[Lengths == len]
+    if (nrow(s) < 3 || sd(s$Mean) == 0) return(0)
+
+    t_z <- as.numeric(scale(s$Idx))
+    p_z <- as.numeric(scale(s$Mean))
+    fit <- lm(p_z ~ poly(t_z, 2, raw = TRUE))
+    unname(-coef(fit)[3])
+  }
+
+  lens <- sort(unique(tab$Lengths))
+  res  <- data.frame(PhraseLen = lens,
+                     Archiness = vapply(lens, a, numeric(1)))
+
+  counts <- d[Idx == 1, .(NPhrases = .N), by = .(PhraseLen = Lengths)]
+  merge(res, counts, by = "PhraseLen", all.x = TRUE)
+}
 # write.table(archiness(p)[-(1:2), ],
 #             pipe('pbcopy'),
 #             sep = '\t', 
@@ -584,10 +682,25 @@ for (spine in spines){
 
 chorales_profiles <- lbdm_boundaries_dt(chorales_profiles, k=0.75)
 chorales_profiles <- pat_boundaries_dt(chorales_profiles, k=0.75)
+chorales_profiles <- ensemble_boundaries_dt(chorales_profiles, k=0.75)
 
 #save result
 saveRDS(chorales_profiles, "chorale_profiles.rds")
 fwrite(chorales_profiles, "chorale_profiles.csv")
+
+#assessing archiness
+write.table(archiness_df(chorales_profiles, phrase_col="PhraseID_ens", spine=4)[-(1:2), ], 
+            pipe('pbcopy'),
+            sep = '\t', 
+            row.names = F, 
+            col.names = F,
+            quote = F)
+
+folder <- file.path("chorales_ensemble/Soprano")
+dir.create(folder, showWarnings = FALSE)
+
+pplot_df(chorales_profiles, "chorales", phrase_col="PhraseID_ens", spine=4, out_dir="chorales_ensemble/Soprano")
+
 ```
 
 Graphing Baseline Phrase Endings
