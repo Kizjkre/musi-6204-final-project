@@ -25,7 +25,7 @@ jrp <- readHumdrum('data/371chorales/*.krn', recursive = T)
 ### jrp-scores
 
 ```{r}
-pat <- function(humdrum, f) {
+pat_raw <- function(humdrum, f) {
  score <- function(x, min_len = 2, max_len = 20) {
     n <- length(x)
     occurrences <- list()
@@ -107,21 +107,156 @@ pat <- function(humdrum, f) {
       return(rep(1L, n))
     }
     
-    s <- result$S_PAT
+    result$S_PAT
+  }
+  
+  humdrum |>
+    filter({{ f }}) |>
+    mutate(
+      Semits = semits(Token, simple = T),
+      Mint = mint(Token, simple = T),
+      Duration = duration(Token)
+    ) |>
+    mutate(
+      StepLeap = if_else(
+        Mint == 'P1', 'U',
+        if_else(
+          Mint %in% c('+m2', '+M2'), 'S',
+          if_else(
+            Mint %in% c('-m2', '-M2'), 's',
+            if_else(
+              grepl('^\\+', Mint), 'L',
+              if_else(grepl('^-', Mint), 'l', NA_character_)
+            )
+          )
+        )
+      ),
+      DurRatio = round(Duration / dplyr::lag(Duration), 2)
+    ) -> data
+  
+  data |>
+    filter(!is.na(StepLeap), !is.na(DurRatio)) |>
+    group_by(Piece, Spine) |>
+    with(segment(StepLeap, DurRatio))
+}
+```
+
+
+
+```{r}
+pat <- function(humdrum, f) {
+ score <- function(x, min_len = 2, max_len = 20) {
+    n <- length(x)
+    occurrences <- list()
+    if (n < min_len) {
+      return(list(patterns = data.frame(), S_PAT = numeric(n)))
+    }
     
-    left  <- c(-Inf, head(s, -1))
-    right <- c(tail(s, -1), -Inf)
+    for (i in seq.int(min_len, min(max_len, n))) {
+      patterns <- vapply(
+        seq_len(n - i + 1),
+        function(j) paste(x[j:(j + i - 1)], collapse = '_'),
+        character(1)
+      )
+      
+      groups <- split(seq_along(patterns), patterns)
+      
+      for (pattern in names(groups)) {
+        pos <- groups[[pattern]]
+        if (length(pos) > 1) {
+          occurrences[[pattern]] <- pos
+        }
+      }
+    }
     
-    boundaries <- s >= left & s > right
-    # boundaries <- s >= left &
-    #   s > right &
-    #   s >= 0.2 * max(s)
+    if (length(occurrences) == 0) {
+      return(list(patterns = data.frame(), S_PAT = numeric(n)))
+    }
     
-    boundaries[1] <- FALSE
-    boundaries[n] <- FALSE
+    pattern_df <- data.frame(
+      Pattern = names(occurrences),
+      F1 = lengths(occurrences),
+      L = lengths(strsplit(names(occurrences), '_')),
+      stringsAsFactors = FALSE
+    )
     
-    # boundaries <- c(boundaries[-1], FALSE)
+    pattern_df$U <- vapply(seq_along(occurrences), function(k) {
+      pos <- occurrences[[k]]
+      L1 <- pattern_df$L[k]
+      L1 + sum(pmin(L1, diff(pos)))
+    }, numeric(1))
     
+    pattern_df <- pattern_df |>
+      mutate(
+        T1 = F1 * L,
+        DOL = (T1 - U) / U,
+        Score = (L * (F1 ^ 2)) / (10 ^ (3 * DOL)) 
+      )
+    
+    S_PAT <- numeric(n)
+    for (k in seq_along(occurrences)) {
+      starts <- occurrences[[k]]
+      sc <- pattern_df$Score[k]
+      for (st in starts) {
+        if (st <= n) {
+          S_PAT[st] <- S_PAT[st] + sc
+        }
+      }
+    }
+    
+    if (max(S_PAT) > 0) {
+      S_PAT <- S_PAT / max(S_PAT)
+    }
+    
+    list(
+      patterns = pattern_df,
+      S_PAT = S_PAT
+    )
+  }
+ 
+  pat_boundaries <- function(s, k = 0.75) {
+    n <- length(s)
+  
+    if (n == 0) return(logical(0))
+  
+    PrevS <- dplyr::lag(s, default = 0)
+    NextS <- dplyr::lead(s, default = 0)
+  
+    # Local maxima: strict on the left, non-strict on the right
+    Boundary <- s > 0 &
+      s > PrevS &
+      s >= NextS
+  
+    # Optional LBDM-style threshold
+    if (!is.null(k)) {
+      threshold <- mean(s, na.rm = TRUE) +
+        k * sd(s, na.rm = TRUE)
+  
+      if (!is.finite(threshold)) threshold <- 0
+  
+      Boundary <- Boundary & s >= threshold
+    }
+  
+    # The first and last positions are not internal phrase boundaries
+    Boundary[c(1, n)] <- FALSE
+  
+    Boundary
+  }
+
+  segment <- function(StepLeap, DurRatio, k = NULL) {
+    x <- paste(DurRatio, StepLeap, sep = ":")
+  
+    result <- score(x)
+    n <- length(x)
+  
+    if (n == 0) return(integer(0))
+  
+    if (nrow(result$patterns) == 0) {
+      return(rep(1L, n))
+    }
+  
+    boundaries <- pat_boundaries(result$S_PAT, k)
+  
     1L + cumsum(boundaries)
   }
   
@@ -199,7 +334,7 @@ pplot <- function(data, name) {
 
 p <- pat(jrp, Instrument == 'I"Bass')
 
-p |> pplot('jrp')
+# p |> pplot('jrp')
 
 ```
 
@@ -246,6 +381,8 @@ write.table(archiness(p)[-(1:2), ],
 ## Chorale Baseline
 
 ```{r}
+# jrp <- readHumdrum('data/jrp-scores/*.krn', recursive = T)
+
 jrp |>
   filter(Instrument == 'I"Bass') |>
   mutate(
@@ -284,5 +421,51 @@ cplot <- function(phraselen) {
 }
 
 lapply(sort(unique(ctable$Lengths)), cplot)
+```
+
+## ANOVA
+
+```{r}
+
+library(tidyverse)
+library(car)
+library(emmeans)
+
+# Import and prepare data
+data <- read_tsv("data/data.tsv") |>
+  mutate(
+    Voice = factor(
+      Voice,
+      levels = c("B", "T", "A", "S"),
+      labels = c("Bass", "Tenor", "Alto", "Soprano")
+    ),
+    Method = factor(Model),
+    Length = factor(Length)
+  )
+
+# Set contrasts
+options(contrasts = c("contr.sum", "contr.poly"))
+
+# Fit model
+model <- lm(
+  Archiness ~ Voice * Method + Length,
+  data = data
+)
+
+# Overall Type III ANOVA
+car::Anova(model, type = 3)
+
+# Overall voice differences within each method
+voice_tests <- joint_tests(model, by = "Method")
+print(voice_tests)
+
+# Estimated marginal means for each voice within each method
+voice_means <- emmeans(model, ~ Voice | Method)
+print(voice_means)
+
+# Pairwise comparisons between voices within each method
+voice_pairs <- pairs(voice_means, adjust = "tukey")
+print(voice_pairs)
+
 ```
 
