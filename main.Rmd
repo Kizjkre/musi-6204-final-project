@@ -213,25 +213,76 @@ archiness <- function(data) {
     group_by(Lengths, Idx) |>
     summarize(mean(Semits, na.rm = T) -> Mean) |>
     filter(!is.na(Mean)) -> table
-  
+
   a <- function(phraselen) {
     table |>
       filter(Lengths == phraselen, !is.nan(Mean)) |>
       with(Mean) -> pitch 
-    
+
     if (length(pitch) < 3 || sd(pitch) == 0) return(0)
-    
+
     t_z <- as.numeric(scale(seq_along(pitch)))
     p_z <- as.numeric(scale(pitch))
-    
+
     fit <- lm(p_z ~ poly(t_z, 2, raw = TRUE))
-    
+
     unname(-coef(fit)[3])
   }
-  
-  lapply(sort(unique(table$Lengths)), a)
+
+  data.frame(
+    PhraseLen = sort(unique(table$Lengths)),
+    Archiness = sapply(sort(unique(table$Lengths)), a)
+  )
 }
 
-p |> archiness()
+write.table(archiness(p)[-(1:2), ],
+            pipe('pbcopy'),
+            sep = '\t', 
+            row.names = F, 
+            col.names = F,
+            quote = F)
+```
+
+## Chorale Baseline
+
+```{r}
+jrp |>
+  filter(Instrument == 'I"Bass') |>
+  mutate(
+    cumsum(Token %~% ';') -> Phrase,
+    semits(Token) -> Semits
+  ) |>
+  group_by(Phrase) -> jrp1
+jrp1 |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+write.table(archiness(jrp1)[-(1:2), ], 
+            pipe('pbcopy'),
+            sep = '\t', 
+            row.names = F, 
+            col.names = F,
+            quote = F)
+```
+```{r}
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        line = T
+      )
+    )
+}
+
+lapply(sort(unique(ctable$Lengths)), cplot)
 ```
 
