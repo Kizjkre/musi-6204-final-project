@@ -332,9 +332,9 @@ pplot <- function(data, name) {
 
 ```{r}
 
-p <- pat(jrp, Instrument == 'I"Bass')
+p <- pat(jrp, Instrument == 'I"Soprano')
 
-# p |> pplot('jrp')
+p |> pplot('jrp')
 
 ```
 
