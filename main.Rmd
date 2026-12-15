@@ -10,6 +10,11 @@ title: 'Investigating Phrasal Trajectories in Non-Melodic Voices of Polyphonic M
 ```{r}
 library(humdrumR)
 library(dplyr)
+library(data.table)
+
+
+lag  <- humdrumR::lag
+lead <- humdrumR::lead
 ```
 
 ## Importing Data
@@ -201,6 +206,75 @@ p <- pat(jrp, Instrument == 'I"Bass')
 
 p |> pplot('jrp')
 
+chorales |>
+  filter(Instrument == 'I"Alto') |>
+  mutate(
+    cumsum(Token %~% ';') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `chorales` dataset'),
+        line = T
+      )
+    )
+}
+
+lapply(5:16, cplot)
+```
+
+### jrp
+
+```{r}
+minijrp <- jrp[1:200]
+
+#minijrp <- jrp
+
+minijrp |>
+  filter(Instrument == "I'S") |>
+  mutate(
+    cumsum(Token %~% 'r') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `jrp` dataset'),
+        line = T
+      )
+    )
+}
+
+
+lapply(5:10, cplot)
+
 ```
 
 ```{r}
@@ -233,5 +307,489 @@ archiness <- function(data) {
 }
 
 p |> archiness()
+
+minififteen <- fifteen[1:200]
+
+fifteen |>
+  filter(Instrument == "I'S") |>
+  mutate(
+    cumsum(Token %~% 'r') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
+
+cplot <- function(phraselen) {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `jrp` dataset'),
+        line = T
+      )
+    )
+}
+
+
+lapply(5:12, cplot)
+```
+
+#Local Boundary Detection Model (LBDM)
+
+Pseudocode:
+A melodic sequence is converted into a number of independent parametric interval profiles Pk for the parameters: 
+- pitch (pitch intervals) Pitch intervals can be measured in semitones
+- ioi (interonset intervals) quantised numerical duration values
+- rest (rests - calculated as the interval between current onset with previous offset) quantised numerical duration valu
+
+Upper thresholds for the maximum allowed intervals should be set, such as the whole-note duration for IOIs and rests and the octave for pitch intervals; intervals that exceed the threshold are truncated to the maximum value.
+
+```{r}
+#FUNCTION FOR LBDM
+
+lbdm_s <- function(x) {
+  x <- as.numeric(x)
+  n <- length(x)
+  if (n == 0) return(numeric(0))
+  prev <- c(NA_real_, x[-n])
+  p <- ifelse(is.na(prev) | is.na(x) | (x + prev) == 0,
+              0, abs(x - prev) / (x + prev))          # r(i-1, i)
+  s <- x * (p + c(p[-1], 0))                          # x_i * (r(i-1,i) + r(i,i+1))
+  s[is.na(s)] <- 0
+  s
+}
+
+lead1 <- function(x) if (length(x) == 0) x else c(x[-1], NA)
+
+
+# (ignoring sumTies because of the missing closing brackets)
+lbdm_profiles <- function(data) {
+
+  out <- data |> ungroup() |> group_by(Piece, Spine) |>
+    filter(!is.na(Token), !grepl("^[=*!.]", Token)) |>
+    mutate(Dur = as.numeric(duration(Token))) |>
+    filter(!is.na(Dur)) |>                              # unparseable tokens, as before
+    mutate(IsRest = grepl("r", Token),
+           NoteID = cumsum(!IsRest),
+           RestGap = ave(ifelse(IsRest, Dur, 0), NoteID, FUN = sum),
+           Timeline = as.numeric(timeline(Token)))      # onset of every token, rests included
+
+  out <- out |>
+    filter(!IsRest) |>
+    mutate(Semits = as.numeric(semits(Token)),
+           IntervalNext = abs(lead1(Semits) - Semits),
+           IoiPrev = as.numeric(delta(Timeline)),  # onset(i) - onset(i-1)
+           IOInum = lead1(IoiPrev))               # onset(i+1) - onset(i)
+
+  out <- out |>
+    mutate(S_pitch = lbdm_s(IntervalNext),
+           S_ioi = lbdm_s(IOInum),
+           S_rest = lbdm_s(RestGap))
+  
+  # out <- out |>
+  #   filter(!IsRest) |> 
+  #   mutate(Semits = semits(Token),
+  #          IntervalNext = abs(Semits[lead=1] - Semits),
+  #          Timeline = timeline(Token),
+  #          IOI = delta(Timeline))
+  # 
+  # #Pitch
+  # out <- out |>
+  #   mutate(AbsIntervalDiff = abs(IntervalNext - IntervalNext[lag = 1]),
+  #          IntervalSum = IntervalNext + IntervalNext[lag = 1],
+  #          P_pitch = ifelse(is.na(IntervalSum) | IntervalSum == 0, 0, AbsIntervalDiff/IntervalSum),
+  #          S_pitch = IntervalNext*(P_pitch+P_pitch[lead=1]))
+  # 
+  # #rest
+  # out <- out |>
+  #   mutate(AbsRestDiff = abs(RestGap - RestGap[lag = 1]),
+  #          RestSum = RestGap + RestGap[lag = 1],
+  #          P_rest = ifelse(is.na(RestSum) | RestSum == 0, 0, AbsRestDiff / RestSum),
+  #          S_rest = RestGap*(P_rest+P_rest[lead = 1]))
+  # 
+  # #IOI
+  # out <- out |>
+  #   filter(!is.na(IOI)) |>
+  #   mutate(IOInum = as.numeric(duration(IOI))) |>
+  #   mutate(AbsIOIDiff = abs(IOInum - IOInum[lag = 1]),
+  #          IOISum = IOInum + IOInum[lag = 1],
+  #          P_ioi = ifelse(is.na(IOISum) | is.na(AbsIOIDiff) | IOISum == 0, 0, AbsIOIDiff/IOISum),
+  #          S_ioi = IOInum*(P_ioi+P_ioi[lead=1]))
+
+  
+  #normalize
+  result <- out |> 
+    mutate(S_pitch_n = norm01(S_pitch),
+           S_ioi_n = norm01(S_ioi),
+           S_rest_n = norm01(S_rest))
+  
+  return(result)
+}
+
+
+#FUNCTION FOR PARAMETER WEIGHTING
+#see: pearce et aal., 2010
+lbdm_boundaries <- function(profiles,
+                          w_pitch=0.5,  w_ioi=0.5, w_rest=0.1,
+                          k=1){
+  profiles |> group_by(Piece, Spine) |>
+    mutate(S_k = w_pitch * S_pitch_n + w_ioi * S_ioi_n + w_rest * S_rest_n) |> #weighted sum
+    #finding threshold and boundary given k
+    mutate(PrevS = ifelse(is.na(S_k[lag = 1]), 0, S_k[lag = 1]),
+           NextS = ifelse(is.na(S_k[lead = 1]), 0, S_k[lead = 1]),
+           Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE),
+           Boundary = S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh,
+           PhraseID = cumsum(c(0, head(Boundary, -1))) + 1)
+}
+
+#FUNCTION FOR EVAL (precision recall, only for chorales, the other two doesn't have ground truths)
+lbdm_eval <- function(x) {
+  x <- x |> mutate(Fermata = grepl(";", Token))
+  crosstab <- x |> ungroup() |>
+    with(table(factor(Boundary, c(FALSE, TRUE)), factor(Fermata, c(FALSE, TRUE))))
+  
+  #prep for metrics
+  tp <- crosstab["TRUE", "TRUE"];
+  fp <- crosstab["TRUE", "FALSE"];
+  fn <- crosstab["FALSE", "TRUE"];
+  
+  #calc metrics
+  precision <- tp/(tp+fp)
+  recall <- tp/(tp+fn)
+  data.frame(precision, recall, F1=(2*precision*recall)/(precision+recall))
+}
+
+#Faster version with table operation instead for LDBM (made with the help of claude sonnet 5.5)
+lbdm_fast <- function(data) {
+  key <- c("Piece", "Spine", "Path")
+  tab <- as.data.table(getHumtab(data))
+  cols <- intersect(c(key, "Record", "Token", "Instrument"), names(tab))
+  tab <- tab[Type == "D" & !is.na(Token) & !grepl("^[=*!.]", Token), ..cols]
+  setorderv(tab, c(key, "Record"))
+
+  u <- unique(tab$Token)
+  tab[, `:=`(Dur = as.numeric(humdrumR::duration(u))[match(Token, u)],
+             Semits = as.numeric(humdrumR::semits(u))[match(Token, u)])]
+  tab <- tab[!is.na(Dur)]
+
+  tab[, IsRest := grepl("r", Token, fixed = TRUE)]
+  tab[, NoteID := cumsum(!IsRest), by = key]
+  tab[, RestGap := sum(Dur[IsRest]), by = c(key, "NoteID")] # all rests after each note
+  tab <- tab[IsRest == FALSE]
+
+  tab[, `:=`(IOInum  = Dur + RestGap,
+             IntervalNext = abs(shift(Semits, 1, type = "lead") - Semits)), by = key]
+
+  # last note of each spine has no following gap
+  tab[, Last := seq_len(.N) == .N, by = key]
+  tab[Last == TRUE, `:=`(IOInum = NA_real_, RestGap = NA_real_)]
+
+  tab[, `:=`(S_pitch = lbdm_s(IntervalNext),
+             S_ioi = lbdm_s(IOInum),
+             S_rest = lbdm_s(RestGap)), by = key]
+  tab[, `:=`(S_pitch_n = norm01(S_pitch),
+             S_ioi_n = norm01(S_ioi),
+             S_rest_n = norm01(S_rest)), by = key]
+  tab[]
+}
+
+
+lbdm_boundaries_dt <- function(dt, w_pitch = 0.5, w_ioi = 0.5, w_rest = 0.1, k = 0.75,
+                               key = intersect(c("Chunk", "Piece", "Spine", "Path"), names(dt))) {
+  d <- copy(dt)
+  setorderv(d, c(key, "Record")) # the shifts assume file order within each spine
+
+  d[, S_k := w_pitch * S_pitch_n + w_ioi * S_ioi_n + w_rest * S_rest_n]
+  d[, `:=`(PrevS = fifelse(is.na(shift(S_k, 1)), 0, shift(S_k, 1)),
+           NextS = fifelse(is.na(shift(S_k, 1, type = "lead")), 0, shift(S_k, 1, type = "lead")),
+           Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE)), by = key]
+  d[, Boundary := S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh]
+  d[is.na(Boundary), Boundary := FALSE]
+  d[, PhraseID := cumsum(shift(Boundary, 1, fill = FALSE)) + 1L, by = key]
+  d[]
+}
+```
+
+FUNCTIONS FOR PAT
+```{r}
+spat <- function(x, min_len = 2, max_len = 10) {
+  n <- length(x)
+  occurrences <- list()
+
+  # 1. Extract sub-sequences
+  for (i in min_len:min(max_len, n)) {
+    patterns <- vapply(
+      seq_len(n - i + 1),
+      function(j) paste(x[j:(j + i - 1)], collapse = '_'),
+      character(1)
+    )
+
+    groups <- split(seq_along(patterns), patterns)
+
+    for (pattern in names(groups)) {
+      pos <- groups[[pattern]]
+      if (length(pos) > 1) {
+        occurrences[[pattern]] <- pos
+      }
+    }
+  }
+
+  if (length(occurrences) == 0) {
+    return(list(patterns = data.frame(), S_PAT = numeric(n)))
+  }
+
+  # 2. Compute pattern table metrics
+  pattern_df <- data.frame(
+    Pattern = names(occurrences),
+    F1 = lengths(occurrences),
+    L = lengths(strsplit(names(occurrences), '_')),
+    stringsAsFactors = FALSE
+  )
+  
+  # Calculate U using your formula
+  pattern_df$U <- vapply(seq_along(occurrences), function(k) {
+    pos <- occurrences[[k]]
+    L1 <- pattern_df$L[k]
+    L1 + sum(pmin(L1, diff(pos)))
+  }, numeric(1))
+
+  # Compute DOL and Selection Score with F1^2
+  pattern_df <- pattern_df |>
+    mutate(
+      T1 = F1 * L,
+      DOL = (T1 - U) / U,
+      Score = (L * (F1 ^ 2)) / (10 ^ (3 * DOL)) 
+    )
+
+  # 3. Accumulate Selection Scores at Pattern Start Indices (Revised PAT Rule)
+  S_PAT <- numeric(n)
+  for (k in seq_along(occurrences)) {
+    starts <- occurrences[[k]]
+    sc <- pattern_df$Score[k]
+    for (st in starts) {
+      if (st <= n) {
+        S_PAT[st] <- S_PAT[st] + sc
+      }
+    }
+  }
+
+  # Normalize the boundary profile array
+  if (max(S_PAT) > 0) {
+    S_PAT <- S_PAT / max(S_PAT)
+  }
+
+  list(
+    patterns = pattern_df,
+    S_PAT = S_PAT
+  )
+}
+
+#boundary identification
+detect_spat_boundaries <- function(s_pat, threshold = 0.005) {
+  
+  # Find local peak indices
+  peak_indices <- which(
+    s_pat > lag(s_pat, default = 0) & 
+    s_pat >= lead(s_pat, default = 0) &
+    s_pat >= threshold
+  )
+  
+  data.frame(
+    NoteIndex = peak_indices,
+    S_PAT_Score = round(s_pat[peak_indices], 5)
+  )
+}
+
+```
+
+```{r}
+#applying functions to chorales
+chorales_lbdm <- lbdm_profiles(chorales) #~5-7min
+chorales_boundaries <- lbdm_boundaries(chorales_lbdm)
+chorales_eval <- lbdm_eval(chorales_boundaries)
+print(chorales_eval)
+
+#applying PAT to chorales
+chorales_prepro <- chorales |>
+  filter(Spine == 1) |>
+  select(Token) |>
+  # filter(Token %!~% 'r') |>
+  mutate(
+    semits(Token, simple = T) -> Semits,
+    deg(Token, simple = T) -> Deg,
+    timeline(Token) -> Timeline
+  ) |>
+  mutate(delta(Timeline) -> Ioi) |>
+  mutate(IoiRatio = round(Ioi / lag(Ioi), 2))
+
+chorale_rawreptable <- chorales_prepro |>
+  filter(!is.na(Piece), !is.na(IoiRatio), !is.na(Deg)) |>
+  with(paste(Piece, IoiRatio, Deg, sep = '_'))
+
+chorale_spat <- chorale_rawreptable |> spat()
+chorale_spat_boundaries <- chorale_spat$S_PAT |> detect_spat_boundaries()
+chorale_spat_boundaries_obj <- chorales_prepro |> mutate(
+    findInterval(
+      seq_along(Token),
+      chorale_spat_boundaries$NoteIndex + 1)
+      #chorale_spat_boundaries$NoteIndex) 
+    -> Phrase)
+
+
+```
+
+Graphing Ground Truth Phrase Endings
+Comparing with original phrase shapes in chorales
+```{r}
+chorales |>
+  filter(Instrument == 'I"Bass') |>
+  mutate(
+    cumsum(Token %~% ';') -> PhraseID,
+    semits(Token) -> Semits
+  ) |>
+  group_by(PhraseID) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> chorales_table
+
+cplot <- function(ctable, phraselen, dataset="chorales") {
+  ctable |> 
+    filter(Lengths == phraselen, !is.nan(Mean)) |>
+    with(
+      draw(
+        Idx,
+        Mean,
+        xlabel = 'Note Number in Phrase',
+        ylabel = 'Pitch Height in Semitones',
+        title = paste('Melodic Arch for Phrases of Length', phraselen, 'for the `',dataset,'` dataset'),
+        line = T
+      )
+    )
+}
+
+lapply(5:16, cplot, ctable=chorales_table)
+
+out_dir<-"chorales_HURON/Bass"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- c(5:16)
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_table, n)()
+  dev.off()
+}
+
+
+```
+
+Graphing LBDM Found Phrase Endings
+```{r}
+chorales_boundaries |>
+  filter(Instrument == 'I"Bass') |>
+  mutate(semits(Token) -> Semits) |>
+  group_by(Piece, Spine, PhraseID) |>
+  mutate(seq_along(Token) -> Idx,
+         length(Token) -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) -> chorales_lbdm_table
+
+lapply(5:16, cplot, ctable=chorales_lbdm_table)
+
+out_dir<-"chorales_LBDM/Bass"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- c(5:16)
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_lbdm_table, n)()
+  dev.off()
+}
+
+```
+
+Graphing PAT results
+```{r}
+chorale_spat_boundaries_obj |>
+  group_by(Phrase) |>
+  mutate(seq_along(Token) -> Idx) |>
+  mutate(Idx[length(Idx)] -> Lengths) |>
+  ungroup() |>
+  group_by(Lengths, Idx) |>
+  summarize(mean(Semits, na.rm = T) -> Mean) |>
+  filter(!is.na(Mean)) -> chorales_spat_table
+
+lapply(5:16, cplot, ctable=chorales_spat_table)
+
+out_dir<-"chorales_PAT/Bass"
+dir.create(out_dir, showWarnings = FALSE)
+lens <- c(5:16)
+
+for (n in lens) {
+  png(file.path(out_dir, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(chorales_spat_table, n)()
+  dev.off()
+}
+
+
+```
+
+RUNNING ON JRP
+
+#LBDM
+```{r}
+#jrp_lbdm <- lbdm_profiles(jrp) #CRASHES if ran directly
+#jrp_boundaries <- lbdm_boundaries(jrp_lbdm)
+
+jrp_profiles <- lbdm_fast(jrp)
+jrp_boundaries <- lbdm_boundaries_dt(jrp_profiles)
+
+```
+
+```{r}
+
+bass_names = c("I'B", "I'B1", "I'B2", "I'B3", "I'Bassus", "I'B4", "I'B5", "I'B6")
+tenor_names = c("I'T", "I'T2", "I'T1", "I'T2]", "I'T2", "I'T3", "I'T4", "I\"Tenor", "I'T5", "I'T6")
+alto_names = c("I'A", "I'A1", "I'A2", "I'A3", "I'A4")
+soprano_names = c("I'S", "I'Sx", "I'S1", "I'S2", "I'S3", "I'S4", "I'S5", "I'S6", "I'Sp")
+
+dt <- copy(jrp_boundaries)
+key <- intersect(c("Piece", "Spine", "Path"), names(dt))
+
+setorderv(dt, c(key, "Record")) #row reordering
+dt[, Idx := seq_len(.N), by = c(key, "PhraseID")]
+dt[, Lengths := .N, by = c(key, "PhraseID")]
+
+d <- dt[Instrument %in% soprano_names]
+
+tab <- as.data.frame(
+  d[, .(Mean = mean(Semits, na.rm = TRUE)), by = .(Lengths, Idx)][!is.nan(Mean)]
+)
+
+lens <- c(5:16)
+
+folder <- file.path("jrp_LBDM/Soprano")
+dir.create(folder, showWarnings = FALSE)
+
+for (n in lens) {
+  png(file.path(folder, sprintf("arch_len%02d.png", n)),
+      width = 1600, height = 1000, res = 200)
+  cplot(tab, n, dataset = 'jrp')()
+  dev.off()
+}
+
 ```
 
