@@ -319,7 +319,7 @@ lbdm_boundaries_dt <- function(dt, w_pitch = 0.5, w_ioi = 0.5, w_rest = 0.1, k =
            Thresh = mean(S_k, na.rm = TRUE) + k * sd(S_k, na.rm = TRUE)), by = key]
   d[, Boundary_lbdm := S_k > 0 & S_k > PrevS & S_k >= NextS & S_k >= Thresh]
   d[is.na(Boundary_lbdm), Boundary_lbdm := FALSE]
-  d[, PhraseID := cumsum(shift(Boundary_lbdm, 1, fill = FALSE)) + 1L, by = key]
+  d[, PhraseID_lbdm := cumsum(shift(Boundary_lbdm, 1, fill = FALSE)) + 1L, by = key]
   d[]
 }
 
@@ -572,7 +572,6 @@ archiness <- function(data) {
 
 #LBDM new version (with df)
 chorales_profiles <- lbdm_fast(chorales)
-chorales_boundaries <- lbdm_boundaries_dt(chorales_profiles)
 
 #applying PAT to chorales
 spines <- c(1:4)
@@ -583,8 +582,12 @@ for (spine in spines){
   rm(chorales_pat); gc()
 }
 
+chorales_profiles <- lbdm_boundaries_dt(chorales_profiles, k=0.75)
+chorales_profiles <- pat_boundaries_dt(chorales_profiles, k=0.75)
 
-
+#save result
+saveRDS(chorales_profiles, "chorale_profiles.rds")
+fwrite(chorales_profiles, "chorale_profiles.csv")
 ```
 
 Graphing Baseline Phrase Endings
