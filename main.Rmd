@@ -15,14 +15,14 @@ library(dplyr)
 ## Importing Data
 
 ```{r}
-jrp <- readHumdrum('data/371chorales/*.krn', recursive = T)
+chorales <- readHumdrum('data/371chorales/*.krn', recursive = T)
 ```
 
 # Data Wrangling
 
 ## Segmenting Into Phrases
 
-### jrp-scores
+### chorales-scores
 
 ```{r}
 pat_raw <- function(humdrum, f) {
@@ -332,9 +332,9 @@ pplot <- function(data, name) {
 
 ```{r}
 
-p <- pat(jrp, Instrument == 'I"Soprano')
+p <- pat(chorales, Instrument == 'I"Bass')
 
-p |> pplot('jrp')
+p |> pplot('chorales')
 
 ```
 
@@ -381,23 +381,23 @@ write.table(archiness(p)[-(1:2), ],
 ## Chorale Baseline
 
 ```{r}
-# jrp <- readHumdrum('data/jrp-scores/*.krn', recursive = T)
+# chorales <- readHumdrum('data/chorales-scores/*.krn', recursive = T)
 
-jrp |>
+chorales |>
   filter(Instrument == 'I"Bass') |>
   mutate(
     cumsum(Token %~% ';') -> Phrase,
     semits(Token) -> Semits
   ) |>
-  group_by(Phrase) -> jrp1
-jrp1 |>
+  group_by(Phrase) -> chorales1
+chorales1 |>
   mutate(seq_along(Token) -> Idx) |>
   mutate(Idx[length(Idx)] -> Lengths) |>
   ungroup() |>
   group_by(Lengths, Idx) |>
   summarize(mean(Semits, na.rm = T) -> Mean) -> ctable
 
-write.table(archiness(jrp1)[-(1:2), ], 
+write.table(archiness(chorales1)[-(1:2), ], 
             pipe('pbcopy'),
             sep = '\t', 
             row.names = F, 
