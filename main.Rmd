@@ -659,3 +659,49 @@ dir.create(folder, showWarnings = FALSE)
 pplot_df(chorales_profiles, "chorales", phrase_col="PhraseID_ens", spine=4, out_dir="chorales_ensemble/Soprano")
 
 ```
+
+## ANOVA
+
+```{r}
+
+library(tidyverse)
+library(car)
+library(emmeans)
+
+# Import and prepare data
+data <- read_tsv("data/data.tsv") |>
+  mutate(
+    Voice = factor(
+      Voice,
+      levels = c("B", "T", "A", "S"),
+      labels = c("Bass", "Tenor", "Alto", "Soprano")
+    ),
+    Method = factor(Model),
+    Length = factor(Length)
+  )
+
+# Set contrasts
+options(contrasts = c("contr.sum", "contr.poly"))
+
+# Fit model
+model <- lm(
+  Archiness ~ Voice * Method + Length,
+  data = data
+)
+
+# Overall Type III ANOVA
+car::Anova(model, type = 3)
+
+# Overall voice differences within each method
+voice_tests <- joint_tests(model, by = "Method")
+print(voice_tests)
+
+# Estimated marginal means for each voice within each method
+voice_means <- emmeans(model, ~ Voice | Method)
+print(voice_means)
+
+# Pairwise comparisons between voices within each method
+voice_pairs <- pairs(voice_means, adjust = "tukey")
+print(voice_pairs)
+
+```
